@@ -87,6 +87,11 @@ func openStore(dir string) (*store, error) {
  last INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
  down INTEGER NOT NULL DEFAULT 0, unstable INTEGER NOT NULL DEFAULT 0,
  since INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS sendkeys(
+ hash TEXT PRIMARY KEY, user TEXT NOT NULL UNIQUE REFERENCES users(id));
+ -- Before key rotation was supported, the user ID was the key hash.
+ INSERT INTO sendkeys(hash,user) SELECT id,id FROM users
+ WHERE NOT EXISTS(SELECT 1 FROM sendkeys WHERE user=users.id);
  CREATE TABLE IF NOT EXISTS incidents(
  user TEXT NOT NULL REFERENCES users(id), start INTEGER NOT NULL,
  end INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user,start));

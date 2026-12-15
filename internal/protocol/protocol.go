@@ -24,7 +24,7 @@ func Duration(t int64) string {
 	return fmt.Sprintf("%d秒", t)
 }
 
-type Registration struct{ Key, Name, Binding string }
+type Registration struct{ Key, Name, Binding, PushURL string }
 type Session struct{ Token string }
 type Pause struct{ Seconds int64 }
 type Incident struct{ Start, End int64 }

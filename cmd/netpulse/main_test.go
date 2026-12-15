@@ -24,7 +24,7 @@ func TestSetupAndReadOnlyQuery(t *testing.T) {
 		switch r.URL.Path {
 		case "/netpulse/v1/register":
 			var b p.Registration
-			if json.NewDecoder(r.Body).Decode(&b) != nil || b.Key != key || len(b.Binding) != 64 {
+			if json.NewDecoder(r.Body).Decode(&b) != nil || b.Key != key || len(b.Binding) != 64 || b.PushURL != "https://27.max.ft07.com" {
 				t.Error("registration")
 			}
 			json.NewEncoder(w).Encode(p.Session{Token: token})
@@ -41,7 +41,7 @@ func TestSetupAndReadOnlyQuery(t *testing.T) {
 	old := httpClient
 	defer func() { httpClient = old }()
 	httpClient = server.Client()
-	if err := setup(dir, server.URL+"/netpulse/", "家中网络", strings.NewReader(key+"\r\n")); err != nil {
+	if err := setup(dir, server.URL+"/netpulse/", "家中网络", "https://27.max.ft07.com", strings.NewReader(key+"\r\n")); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := os.ReadFile(filepath.Join(dir, "client.json"))

@@ -135,6 +135,8 @@ func TestRejectedKeyAndRateLimit(t *testing.T) {
 	bad := reg(1)
 	bad.Key = "invalid"
 	f.request("register", "", bad, 400)
+	// Even a malformed registration consumes one of the five attempts.
+	f.at += 60
 	f.push = func(string, string, string) error { return errors.New("invalid") }
 	for i := 0; i < 5; i++ {
 		f.request("register", "", reg(1), 502)

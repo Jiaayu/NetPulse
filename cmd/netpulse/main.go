@@ -66,8 +66,10 @@ func (c config) call(action string, body, result any) error {
 		return errors.New("请检查 SendKey、名称（1 至 24 字）或维护时长（最多 30 天）")
 	case 401:
 		return errors.New("连接凭据无效")
+	case 422:
+		return errors.New("推送地址与 SendKey 不匹配，请从同一账号复制两项")
 	case 409:
-		if action == "register" {
+		if action == "register" || action == "rekey" {
 			return errors.New("该 SendKey 已绑定另一台主机")
 		}
 		return errors.New("当前已离线，请先恢复连接")
@@ -80,7 +82,7 @@ func (c config) call(action string, body, result any) error {
 	}
 }
 
-func setup(dir, endpoint, name string, input io.Reader) error {
+func setup(dir, endpoint, name, pushURL string, input io.Reader) error {
 	if !validURL(endpoint) {
 		return errors.New("请输入 HTTPS 服务地址")
 	}
@@ -118,7 +120,7 @@ func setup(dir, endpoint, name string, input io.Reader) error {
 	if err != nil && err != io.EOF {
 		return err
 	}
-	reg := p.Registration{Key: strings.TrimSpace(line), Binding: hex.EncodeToString(b), Name: name}
+	reg := p.Registration{Key: strings.TrimSpace(line), Binding: hex.EncodeToString(b), Name: name, PushURL: pushURL}
 	c := config{Server: strings.TrimRight(endpoint, "/")}
 	var session p.Session
 	if err = c.call("register", reg, &session); err != nil {
@@ -139,19 +141,23 @@ func setup(dir, endpoint, name string, input io.Reader) error {
 }
 
 func run(dir string, args []string) error {
-	usage := errors.New("用法 netpulse [-state 目录] init HTTPS地址 [名称] | run | status | history | pause 30m | resume")
+	usage := errors.New("用法 netpulse [-state 目录] init 监控地址 [名称] [推送地址] | run | status | history | pause 30m | resume | rekey [推送地址]")
 	if len(args) == 0 {
 		return usage
 	}
 	if args[0] == "init" {
-		if len(args) < 2 || len(args) > 3 {
+		if len(args) < 2 || len(args) > 4 {
 			return usage
 		}
 		name := "家中网络"
-		if len(args) == 3 {
+		if len(args) >= 3 {
 			name = args[2]
 		}
-		if err := setup(dir, args[1], name, os.Stdin); err != nil {
+		var pushURL string
+		if len(args) == 4 {
+			pushURL = args[3]
+		}
+		if err := setup(dir, args[1], name, pushURL, os.Stdin); err != nil {
 			return err
 		}
 		fmt.Println("绑定成功，请启动客户端服务。")
@@ -166,6 +172,26 @@ func run(dir string, args []string) error {
 		return errors.New("客户端配置无效")
 	}
 	switch args[0] {
+	case "rekey":
+		if len(args) > 2 {
+			return usage
+		}
+		var pushURL string
+		if len(args) == 2 {
+			pushURL = args[1]
+		}
+		line, err := bufio.NewReader(io.LimitReader(os.Stdin, 512)).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
+		key := strings.TrimSpace(line)
+		if !strings.HasPrefix(key, "scx-") {
+			return errors.New("请输入 Server酱 Max 的 scx- SendKey")
+		}
+		if err = c.call("rekey", map[string]string{"Key": key, "PushURL": pushURL}, nil); err != nil {
+			return err
+		}
+		fmt.Println("已绑定 Server酱 Max，历史记录保持不变。")
 	case "run":
 		ticker := time.NewTicker(p.Interval * time.Second)
 		defer ticker.Stop()

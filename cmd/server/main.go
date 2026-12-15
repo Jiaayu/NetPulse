@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -66,12 +67,7 @@ func fail(w http.ResponseWriter, err error) {
 	reply(w, 500, nil)
 }
 
-func (s *server) register(w http.ResponseWriter, r *http.Request) {
-	var reg p.Registration
-	if json.NewDecoder(r.Body).Decode(&reg) != nil || !keyPattern.MatchString(reg.Key) || !hex64.MatchString(reg.Binding) || !namePattern.MatchString(reg.Name) || strings.TrimSpace(reg.Name) == "" {
-		reply(w, 400, nil)
-		return
-	}
+func (s *server) bind(w http.ResponseWriter, r *http.Request, token string) {
 	ip := r.Header.Get("X-Real-IP")
 	if ip == "" {
 		ip, _, _ = net.SplitHostPort(r.RemoteAddr)
@@ -87,17 +83,29 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		reply(w, 429, nil)
 		return
 	}
-	id := mac(s.db.secret, "key/"+reg.Key)
+	if token != "" {
+		s.rekey(w, r, token)
+		return
+	}
+	var reg p.Registration
+	if json.NewDecoder(r.Body).Decode(&reg) != nil || !(maxKey.MatchString(reg.Key) || legacyKey.MatchString(reg.Key)) || !hex64.MatchString(reg.Binding) || !namePattern.MatchString(reg.Name) || strings.TrimSpace(reg.Name) == "" {
+		reply(w, 400, nil)
+		return
+	}
+	if !matchesAddress(reg.Key, reg.PushURL) {
+		reply(w, 422, nil)
+		return
+	}
+	hash := mac(s.db.secret, "key/"+reg.Key)
 	binding := mac(s.db.secret, "client/"+reg.Binding)
-	token := mac(s.db.secret, "session/"+id+binding)
-	var existing string
-	err := s.db.QueryRow("SELECT binding FROM users WHERE id=?", id).Scan(&existing)
+	var id, existing string
+	err := s.db.QueryRow("SELECT id,binding FROM users JOIN sendkeys ON user=id WHERE hash=?", hash).Scan(&id, &existing)
 	if err == nil {
 		if binding != existing {
 			reply(w, 409, nil)
 			return
 		}
-		reply(w, 200, p.Session{Token: token})
+		reply(w, 200, p.Session{Token: mac(s.db.secret, "session/"+id+binding)})
 		return
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -111,9 +119,18 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
+	id = mac(s.db.secret, "id/"+rand.Text())
+	token = mac(s.db.secret, "session/"+id+binding)
 	encrypted := s.db.cipher.Seal(nil, nil, []byte(reg.Key), []byte(id))
-	_, err = s.db.Exec("INSERT INTO users(id,binding,auth,encrypted,name,created,last,since) VALUES(?,?,?,?,?,?,?,?)",
-		id, binding, mac(s.db.secret, "auth/"+token), encrypted, reg.Name, now, now, now)
+	err = s.db.transaction(func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT INTO users(id,binding,auth,encrypted,name,created,last,since) VALUES(?,?,?,?,?,?,?,?)",
+			id, binding, mac(s.db.secret, "auth/"+token), encrypted, reg.Name, now, now, now)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT INTO sendkeys(hash,user) VALUES(?,?)", hash, id)
+		return err
+	})
 	if err != nil {
 		fail(w, err)
 		return
@@ -130,7 +147,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2048)
 	if r.URL.Path == "/v1/register" {
-		s.register(w, r)
+		s.bind(w, r, "")
 		return
 	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -140,6 +157,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var pause p.Pause
 	switch r.URL.Path {
+	case "/v1/rekey":
+		s.bind(w, r, token)
+		return
 	case "/v1/pause":
 		if json.NewDecoder(r.Body).Decode(&pause) != nil || pause.Seconds < 1 || pause.Seconds > 30*86400 {
 			reply(w, 400, nil)
