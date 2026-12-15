@@ -1,0 +1,6 @@
+# Merge this handle into the HTTPS site for the public IP.
+handle_path /netpulse/* {
+    reverse_proxy 127.0.0.1:18369 {
+        header_up X-Real-IP {remote_host}
+    }
+}

@@ -1,0 +1,11 @@
+/bin/
+/netpulse
+/netpulse-server
+/state/
+*.db*
+*.key
+*.token
+*.json
+*.env
+*.tar.gz
+*.exe
