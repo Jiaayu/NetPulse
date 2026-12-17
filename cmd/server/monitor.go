@@ -32,8 +32,11 @@ func (u *user) count(tx *sql.Tx, since int64) (int, error) {
 func (u *user) expired(now, boot int64) bool {
 	return u.down == 0 && now-max(u.last, u.paused) >= p.Threshold && (u.last >= boot || now >= boot+grace)
 }
-func (u *user) disconnect(tx *sql.Tx, now int64) error {
-	u.down = max(u.last, u.paused) + p.Interval/2
+func (u *user) disconnect(tx *sql.Tx, now, base int64) error {
+	u.down = max(base, u.last, u.paused) + p.Interval/2
+	if u.reminders {
+		u.nextAlert = nextReminder(u.down, now)
+	}
 	if _, err := tx.Exec("INSERT INTO incidents(user,start) VALUES(?,?)", u.id, u.down); err != nil {
 		return err
 	}
@@ -44,12 +47,12 @@ func (u *user) disconnect(tx *sql.Tx, now int64) error {
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("断网时间（估计） %s\n已超过 %d 秒未收到连接信号，请检查宽带、供电和主机。", p.Date(u.down), p.Threshold)
+	body := fmt.Sprintf("断网时间（估计）  %s\n已连续 %d 秒未收到连接信号。\n请检查宽带、供电和主机，恢复后会再通知你。", moment(u.down), now-max(base, u.last, u.paused))
 	if n >= 3 {
 		u.unstable = u.down
-		return u.notify(tx, "反复断网", fmt.Sprintf("10 分钟内已断网 %d 次。网络稳定 2 分钟后再通知你。\n最近一次断网时间（估计） %s", n, p.Date(u.down)))
+		return u.notify(tx, "unstable", u.down, fmt.Sprintf("反复断网 · 10 分钟内 %d 次", n), fmt.Sprintf("最近断网时间（估计）  %s\n连接稳定 2 分钟后再通知你。", moment(u.down)))
 	}
-	return u.notify(tx, "可能已断网", body)
+	return u.notify(tx, "offline", u.down, "可能已断网", body)
 }
 
 func (u *user) recover(tx *sql.Tx, now int64) error {
@@ -60,6 +63,11 @@ func (u *user) recover(tx *sql.Tx, now int64) error {
 	u.since = now
 	start := u.down
 	u.down = 0
+	u.nextAlert = 0
+	brief, err := u.consolidate(tx, now, start)
+	if err != nil {
+		return err
+	}
 	if u.unstable != 0 {
 		return nil
 	}
@@ -67,13 +75,18 @@ func (u *user) recover(tx *sql.Tx, now int64) error {
 	if err != nil {
 		return err
 	}
-	return u.notify(tx, "已恢复", fmt.Sprintf("断网时间（估计） %s\n恢复时间 %s\n本次约中断 %s，今天共断网 %d 次。", p.Date(start), p.Date(now), p.Duration(now-start), n))
+	kind, title, body := recoveryText(start, now, n, brief)
+	return u.notify(tx, kind, start, title, body)
 }
 
 func (u *user) beat(tx *sql.Tx, now, boot int64) error {
 	// A beat can arrive between the deadline and the next five-second sweep.
-	if u.expired(now, boot) {
-		if err := u.disconnect(tx, now); err != nil {
+	var fault, base int64
+	if err := tx.QueryRow("SELECT fault,baseline FROM service").Scan(&fault, &base); err != nil {
+		return err
+	}
+	if u.expired(now, boot) && fault == 0 && now-base >= p.Threshold {
+		if err := u.disconnect(tx, now, base); err != nil {
 			return err
 		}
 	}
@@ -83,7 +96,7 @@ func (u *user) beat(tx *sql.Tx, now, boot int64) error {
 		}
 	}
 	if u.unstable != 0 && now-u.since >= stableAfter {
-		if err := u.notify(tx, "已稳定", "恢复时间 "+p.Date(u.since)+"\n连接已连续稳定 2 分钟。"); err != nil {
+		if err := u.notify(tx, "stable", u.since, "已稳定", "恢复时间  "+moment(u.since)+"\n连接已连续稳定 2 分钟。"); err != nil {
 			return err
 		}
 		u.unstable = 0
@@ -96,6 +109,9 @@ func (u *user) pause(tx *sql.Tx, now, seconds int64) error {
 	if u.down != 0 {
 		return errOffline
 	}
+	if err := u.window(tx, now, now+seconds, "maintenance"); err != nil {
+		return err
+	}
 	if seconds > 0 {
 		u.paused = now + seconds
 		u.unstable = 0
@@ -105,23 +121,29 @@ func (u *user) pause(tx *sql.Tx, now, seconds int64) error {
 	return u.save(tx)
 }
 
-// Check connectivity outside the write transaction when several clients
-// disappear together. Re-read the current rows afterwards to avoid stale alerts.
+const overdueFilter = " mode='active' AND down=0 AND max(last,paused)<=? AND (last>=? OR ?>=?)"
+
 func (s *server) sweep(now int64) error {
-	const filter = " down=0 AND max(last,paused)<=? AND (last>=? OR ?>=?)"
 	args := []any{now - p.Threshold, s.boot, now, s.boot + grace}
-	var overdue, total int
-	if err := s.db.QueryRow("SELECT count(*),(SELECT count(*) FROM users WHERE paused<=?) FROM users WHERE"+filter, append([]any{now}, args...)...).Scan(&overdue, &total); err != nil {
+	var overdue, total, due int
+	if err := s.db.QueryRow("SELECT count(*),(SELECT count(*) FROM users WHERE paused<=? AND mode='active' AND down=0),(SELECT count(*) FROM users WHERE mode='active' AND down>0 AND next_alert BETWEEN 1 AND ?) FROM users WHERE"+overdueFilter, append([]any{now, now}, args...)...).Scan(&overdue, &total, &due); err != nil {
 		return err
 	}
-	if overdue == 0 {
+	if err := s.guard(now, overdue >= 2 && overdue*2 >= total); err != nil {
+		return err
+	}
+	if overdue+due == 0 {
 		return nil
 	}
-	if overdue >= 3 && overdue*2 >= total && !s.connected() {
-		return errors.New("上游网络异常，暂缓批量告警")
-	}
 	return s.db.transaction(func(tx *sql.Tx) error {
-		rows, err := tx.Query("SELECT "+fields+" FROM users WHERE"+filter, args...)
+		var fault, base int64
+		if err := tx.QueryRow("SELECT fault,baseline FROM service").Scan(&fault, &base); err != nil {
+			return err
+		}
+		if fault != 0 || now-base < p.Threshold {
+			return nil
+		}
+		rows, err := tx.Query("SELECT "+fields+" FROM users WHERE ("+overdueFilter+") OR (mode='active' AND down>0 AND next_alert BETWEEN 1 AND ?)", append(args, now)...)
 		if err != nil {
 			return err
 		}
@@ -138,7 +160,13 @@ func (s *server) sweep(now int64) error {
 			return err
 		}
 		for _, u := range list {
-			if err = u.disconnect(tx, now); err != nil {
+			if u.down != 0 {
+				if err = u.remind(tx, now); err != nil {
+					return err
+				}
+				continue
+			}
+			if err = u.disconnect(tx, now, base); err != nil {
 				return err
 			}
 			if err = u.save(tx); err != nil {
@@ -151,32 +179,39 @@ func (s *server) sweep(now int64) error {
 
 func (u *user) report(tx *sql.Tx, now int64) (p.Report, error) {
 	r := p.Report{Name: u.name, State: "在线", Now: now, Last: u.last, Since: u.since}
+	r.Reminders = u.reminders
+	var fault, base int64
+	if err := tx.QueryRow("SELECT fault,baseline FROM service").Scan(&fault, &base); err != nil {
+		return r, err
+	}
 	switch {
+	case u.mode == "disabled":
+		r.State = "已禁用"
+	case u.mode == "unbound":
+		r.State = "待重绑"
+	case fault > 0:
+		r.State = "监控中断"
 	case u.paused > now:
 		r.State = "维护中"
 		r.PauseUntil = u.paused
 	case u.down != 0:
 		r.State = "离线"
 		r.Since = u.down
+	case u.last < base:
+		r.State = "等待新连接"
 	case u.unstable != 0:
 		r.State = "连接恢复中"
 	case now-max(u.last, u.paused) >= p.Threshold:
 		r.State = "等待确认"
 	}
-	t := time.Unix(now, 0).In(p.Zone)
-	month := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, p.Zone).Unix()
-	r.Observed = max(0, now-max(month, u.created))
 	var err error
 	if r.Today, err = u.count(tx, dayStart(now)); err != nil {
 		return r, err
 	}
-	err = tx.QueryRow(`SELECT count(*) FILTER(WHERE start>=?),
- COALESCE(sum(max(0,(CASE WHEN end=0 THEN ? ELSE end END)-max(?,start))),0)
- FROM incidents WHERE user=? AND (end=0 OR end>?)`, month, now, month, u.id, month).Scan(&r.Month, &r.DownTime)
-	if err != nil {
+	if err = u.totals(tx, now, &r); err != nil {
 		return r, err
 	}
-	err = tx.QueryRow("SELECT count(*) FILTER(WHERE due>=0),count(*) FILTER(WHERE due<0) FROM outbox WHERE user=?", u.id).Scan(&r.Pending, &r.Failed)
+	err = tx.QueryRow("SELECT count(*) FILTER(WHERE due>=0), count(*) FILTER(WHERE due<0)+(SELECT count(*) FROM deliveries WHERE user=? AND outcome='失败') FROM outbox WHERE user=?", u.id, u.id).Scan(&r.Pending, &r.Failed)
 	if err != nil {
 		return r, err
 	}

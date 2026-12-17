@@ -47,7 +47,13 @@ unset key push
 sudo netpulse status
 ```
 
-首次绑定成功会收到「家中网络监控已开启」。云端加密保存 SendKey，后续连接使用独立令牌。迁移时保留客户端的 `/var/lib/netpulse/` 和服务端的 `/var/lib/netpulse-server/`。
+首次绑定成功会收到「🟢 家中网络 · 监控已开启」。云端加密保存 SendKey，后续连接使用独立令牌。迁移时保留客户端的 `/var/lib/netpulse/` 和服务端的 `/var/lib/netpulse-server/`。
+
+## 什么时候会收到通知
+
+- **🔴 可能已断网**　连续 95 秒没收到信号时发送。持续提醒默认开启，离线满 30 分钟、2 小时各提醒一次，之后每 12 小时提醒一次。
+- **🟢 已恢复**　显示断网时间、恢复时间、中断时长和今日次数。持续提醒自动停止。
+- **🟡 短暂中断，已恢复**　发出断网提醒前已经恢复，只发一条。10 分钟内反复断网 3 次时合并提醒，稳定 2 分钟后再通知。
 
 ## 查询与维护
 
@@ -57,8 +63,10 @@ sudo netpulse status
 | `sudo netpulse history` | 最近 10 次断网的时间及持续时长 |
 | `sudo netpulse pause 30m` | 暂停告警 30 分钟，到期自动恢复 |
 | `sudo netpulse resume` | 提前结束维护 |
+| `sudo netpulse reminders off` | 只关闭持续提醒，保留断网和恢复通知 |
+| `sudo netpulse reminders on` | 重新开启持续提醒 |
 
-家里断网时，可在云端运行 `sudo netpulse-server status` 或 `sudo netpulse-server history`。
+家里断网时，可在云端运行 `sudo netpulse-server status`。用 `sudo netpulse-server notifications --today` 查看今天的推送结果，用 `sudo netpulse-server history --today` 查看断网记录。
 
 换用 Max 新 Key 时，在家中主机执行以下命令。推送受理后自动切换，历史记录保留。
 
@@ -69,4 +77,6 @@ printf '%s\n' "$key" | sudo netpulse rekey "$push"
 unset key push
 ```
 
-时间按北京时间显示。断网时间取最后一次正常连接与首次漏报的中点。持续离线只提醒一次，10 分钟内断网 3 次后合并提醒，稳定 2 分钟再通知。
+时间按北京时间显示。断网时间取最后一次正常连接与首次漏报的中点。在线率按本月实际监测时长计算，扣除维护、停用和已确认的监控服务中断时段。
+
+多人共用服务端时，参见[用户管理、故障检查与加密备份](deploy/operations.md)。

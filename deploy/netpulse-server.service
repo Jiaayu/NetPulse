@@ -5,6 +5,7 @@ After=network-online.target
 
 [Service]
 Type=simple
+EnvironmentFile=-/etc/netpulse/server.env
 DynamicUser=yes
 StateDirectory=netpulse-server
 StateDirectoryMode=0700

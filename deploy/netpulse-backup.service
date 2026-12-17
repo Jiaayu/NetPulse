@@ -1,0 +1,14 @@
+[Unit]
+Description=NetPulse encrypted snapshot and integrity check
+After=netpulse-server.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/netpulse-server backup
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/backups/netpulse
+LimitCORE=0

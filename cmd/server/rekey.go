@@ -21,7 +21,7 @@ func (s *server) rekey(w http.ResponseWriter, r *http.Request, token string) {
 		return
 	}
 	var id, name string
-	err := s.db.QueryRow("SELECT id,name FROM users WHERE auth=?", mac(s.db.secret, "auth/"+token)).Scan(&id, &name)
+	err := s.db.QueryRow("SELECT id,name FROM users WHERE auth=? AND mode='active'", mac(s.db.secret, "auth/"+token)).Scan(&id, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		reply(w, 401, nil)
 		return
@@ -45,13 +45,16 @@ func (s *server) rekey(w http.ResponseWriter, r *http.Request, token string) {
 		fail(w, err)
 		return
 	}
-	if err = s.push(body.Key, name+"通知已接入 Server酱 Max", "今后的断网和恢复提醒将发送到这里。"); err != nil {
+	if err = s.immediate(notice{uid: id, name: name, event: newEvent(), kind: "rekey", title: name + "通知已接入 Server酱 Max"}, body.Key, "今后的断网和恢复提醒将发送到这里。"); err != nil {
 		log.Printf("Max 推送未确认: %v", err)
 		reply(w, 502, nil)
 		return
 	}
 	encrypted := s.db.cipher.Seal(nil, nil, []byte(body.Key), []byte(id))
 	err = s.db.transaction(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM outbox WHERE user=?", id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("UPDATE sendkeys SET hash=? WHERE user=?", hash, id); err != nil {
 			return err
 		}

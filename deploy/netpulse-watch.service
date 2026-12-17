@@ -1,0 +1,23 @@
+[Unit]
+Description=NetPulse public endpoint observer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=netpulse-watch
+StateDirectoryMode=0700
+EnvironmentFile=/etc/netpulse/watch.env
+LoadCredentialEncrypted=admin.key:/etc/netpulse/admin.cred
+ExecStart=/usr/local/bin/netpulse-watch -state /var/lib/netpulse-watch watch
+Restart=always
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

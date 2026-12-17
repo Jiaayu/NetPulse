@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,21 +20,25 @@ import (
 )
 
 type server struct {
-	db          *store
-	boot        int64
-	push        func(string, string, string) error
-	connected   func() bool
-	now         func() int64
-	registering chan struct{}
-	mu          sync.Mutex
-	window      int64
-	attempts    map[string]int
-	total       int
+	db                   *store
+	boot                 int64
+	push                 func(string, string, string) error
+	connected            func() bool
+	now                  func() int64
+	registering          chan struct{}
+	mu                   sync.Mutex
+	window               int64
+	attempts             map[string]int
+	total                int
+	guardMu              sync.Mutex
+	probe                func() string
+	lastCheck, lastFault int64
+	admin                string
 }
 
 func epoch() int64 { return time.Now().Unix() }
 func newServer(db *store) *server {
-	return &server{db: db, boot: epoch(), now: epoch, push: send, connected: reachable, registering: make(chan struct{}, 1)}
+	return &server{db: db, boot: epoch(), now: epoch, connected: reachable, registering: make(chan struct{}, 1)}
 }
 
 func (s *server) allow(ip string) bool {
@@ -98,10 +104,19 @@ func (s *server) bind(w http.ResponseWriter, r *http.Request, token string) {
 	}
 	hash := mac(s.db.secret, "key/"+reg.Key)
 	binding := mac(s.db.secret, "client/"+reg.Binding)
-	var id, existing string
-	err := s.db.QueryRow("SELECT id,binding FROM users JOIN sendkeys ON user=id WHERE hash=?", hash).Scan(&id, &existing)
+	var id, existing, mode, name string
+	err := s.db.QueryRow("SELECT id,binding,mode,name FROM users JOIN sendkeys ON user=id WHERE hash=?", hash).Scan(&id, &existing, &mode, &name)
 	if err == nil {
-		if binding != existing {
+		if mode == "unbound" {
+			token = mac(s.db.secret, "session/"+id+binding)
+			if err = s.rebind(id, binding, name, reg.Key, token); err != nil {
+				reply(w, 502, nil)
+				return
+			}
+			reply(w, 200, p.Session{Token: token})
+			return
+		}
+		if mode != "active" || binding != existing {
 			reply(w, 409, nil)
 			return
 		}
@@ -112,14 +127,15 @@ func (s *server) bind(w http.ResponseWriter, r *http.Request, token string) {
 		fail(w, err)
 		return
 	}
-	body := "网络连接正常。连续 95 秒收不到连接信号时会提醒你，恢复后也会通知。\n开启时间 " + p.Date(s.now())
-	if err = s.push(reg.Key, reg.Name+"监控已开启", body); err != nil {
+	body := "网络连接正常，连续 95 秒失联时会提醒你。\n开启时间  " + moment(s.now()) + "\n持续提醒已开启，恢复后自动停止。"
+	id = mac(s.db.secret, "id/"+rand.Text())
+	if err = s.immediate(notice{uid: id, name: reg.Name, event: newEvent(), kind: "register", title: reg.Name + "监控已开启"}, reg.Key, body); err != nil {
 		log.Printf("注册推送失败: %v", err)
 		reply(w, 502, nil)
 		return
 	}
 	now := s.now()
-	id = mac(s.db.secret, "id/"+rand.Text())
+
 	token = mac(s.db.secret, "session/"+id+binding)
 	encrypted := s.db.cipher.Seal(nil, nil, []byte(reg.Key), []byte(id))
 	err = s.db.transaction(func(tx *sql.Tx) error {
@@ -141,6 +157,17 @@ func (s *server) bind(w http.ResponseWriter, r *http.Request, token string) {
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/v1/health" && (r.Method == "GET" || r.Method == "HEAD") {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if s.db.PingContext(ctx) != nil {
+			reply(w, 503, nil)
+			return
+		}
+		w.Header().Set("X-NetPulse", "ok")
+		reply(w, 204, nil)
+		return
+	}
 	if r.Method != http.MethodPost {
 		reply(w, 405, nil)
 		return
@@ -156,7 +183,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var pause p.Pause
+	var reminder struct{ Enabled *bool }
 	switch r.URL.Path {
+	case "/v1/reminders":
+		if json.NewDecoder(r.Body).Decode(&reminder) != nil || reminder.Enabled == nil {
+			reply(w, 400, nil)
+			return
+		}
 	case "/v1/rekey":
 		s.bind(w, r, token)
 		return
@@ -171,11 +204,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data any
+	now := s.now()
+	suppress := r.URL.Path == "/v1/beat" && s.checkLate(token, now)
 	err := s.db.authorized(token, func(tx *sql.Tx, u *user) error {
-		now := s.now()
 		switch r.URL.Path {
+		case "/v1/reminders":
+			return u.setReminders(tx, now, *reminder.Enabled)
 		case "/v1/beat":
-			return u.beat(tx, now, s.boot)
+			if suppress && u.down == 0 {
+				u.last = max(now, u.last)
+				return u.save(tx)
+			}
+			return u.beat(tx, max(now, u.last), s.boot)
 		case "/v1/status":
 			report, err := u.report(tx, now)
 			data = report
@@ -201,7 +241,7 @@ func main() {
 	dir := flag.String("state", "/var/lib/netpulse-server", "data directory")
 	flag.Parse()
 	if flag.NArg() > 0 {
-		if err := query(*dir, flag.Arg(0)); err != nil {
+		if err := command(*dir, flag.Args()); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -212,6 +252,21 @@ func main() {
 	}
 	defer db.Close()
 	s := newServer(db)
+	s.admin = os.Getenv("NETPULSE_ADMIN")
+	if addr := os.Getenv("NETPULSE_URL"); addr != "" {
+		endpoint, e := healthURL(addr)
+		if e != nil {
+			log.Fatal(e)
+		}
+		s.probe = localProbe(endpoint)
+	} else {
+		s.probe = func() string {
+			if !s.connected() && !checkHTTP(probeClient(false), "https://www.aliyun.com/", false) {
+				return "云端外网连接异常"
+			}
+			return ""
+		}
+	}
 	h := http.Server{Addr: "127.0.0.1:18369", Handler: s, ReadTimeout: 5 * time.Second, WriteTimeout: 18 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 4096}
 	listener, err := net.Listen("tcp", h.Addr)
 	if err != nil {
@@ -224,17 +279,19 @@ func main() {
 			}
 		}
 	}()
-	go func() {
-		for {
-			found, err := s.deliver(epoch())
-			if err != nil {
-				log.Print(err)
+	for range 3 {
+		go func() {
+			for {
+				found, err := s.deliver(epoch())
+				if err != nil {
+					log.Print(err)
+				}
+				if err != nil || !found {
+					time.Sleep(time.Second)
+				}
 			}
-			if err != nil || !found {
-				time.Sleep(time.Second)
-			}
-		}
-	}()
-	log.Printf("NetPulse 监听 %s", h.Addr)
+		}()
+	}
+	log.Printf("NetPulse %s 监听 %s", version, h.Addr)
 	log.Fatal(h.Serve(listener))
 }

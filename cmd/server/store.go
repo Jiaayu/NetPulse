@@ -70,7 +70,7 @@ func openStore(dir string) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "monitor.db"))
+	db, err := sql.Open("sqlite", filepath.Join(dir, "monitor.db")+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
@@ -118,18 +118,26 @@ func openStore(dir string) (*store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &store{db, secret, box}, nil
+	s := &store{db, secret, box}
+	if err = s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 type user struct {
+	mode                                         string
+	reminders                                    bool
+	nextAlert                                    int64
 	id, name                                     string
 	created, last, paused, down, unstable, since int64
 }
 
-const fields = "id,name,created,last,paused,down,unstable,since"
+const fields = "id,name,created,last,paused,down,unstable,since,mode,reminders,next_alert"
 
 func (u *user) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&u.id, &u.name, &u.created, &u.last, &u.paused, &u.down, &u.unstable, &u.since)
+	return row.Scan(&u.id, &u.name, &u.created, &u.last, &u.paused, &u.down, &u.unstable, &u.since, &u.mode, &u.reminders, &u.nextAlert)
 }
 func (s *store) transaction(f func(*sql.Tx) error) error {
 	tx, err := s.Begin()
@@ -145,7 +153,7 @@ func (s *store) transaction(f func(*sql.Tx) error) error {
 func (s *store) authorized(token string, f func(*sql.Tx, *user) error) error {
 	return s.transaction(func(tx *sql.Tx) error {
 		var u user
-		err := u.scan(tx.QueryRow("SELECT "+fields+" FROM users WHERE auth=?", mac(s.secret, "auth/"+token)))
+		err := u.scan(tx.QueryRow("SELECT "+fields+" FROM users WHERE mode='active' AND auth=?", mac(s.secret, "auth/"+token)))
 		if err != nil {
 			return err
 		}
@@ -153,10 +161,10 @@ func (s *store) authorized(token string, f func(*sql.Tx, *user) error) error {
 	})
 }
 func (u *user) save(tx *sql.Tx) error {
-	_, err := tx.Exec("UPDATE users SET last=?, paused=?, down=?, unstable=?, since=? WHERE id=?", u.last, u.paused, u.down, u.unstable, u.since, u.id)
+	_, err := tx.Exec("UPDATE users SET last=?, paused=?, down=?, unstable=?, since=?,reminders=?,next_alert=? WHERE id=?", u.last, u.paused, u.down, u.unstable, u.since, u.reminders, u.nextAlert, u.id)
 	return err
 }
-func (u *user) notify(tx *sql.Tx, title, body string) error {
-	_, err := tx.Exec("INSERT INTO outbox(user,title,body) VALUES(?,?,?)", u.id, u.name+title, body)
+func (u *user) notify(tx *sql.Tx, kind string, start int64, title, body string) error {
+	_, err := tx.Exec("INSERT INTO outbox(user,title,body,event,kind,incident) VALUES(?,?,?,?,?,?)", u.id, heading(kind, u.name, title), body, newEvent(), kind, start)
 	return err
 }

@@ -1,6 +1,10 @@
 /bin/
 /netpulse
 /netpulse-server
+/netpulse-watch
+*.npb
+*.cred
+*.env.local
 /state/
 *.db*
 *.key

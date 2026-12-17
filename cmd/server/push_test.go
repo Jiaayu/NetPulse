@@ -11,6 +11,8 @@ import (
 
 type transportFunc func(*http.Request) (*http.Response, error)
 
+func send(key, title, body string) error { _, err := sendWithID(key, title, body); return err }
+
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func sampleKey() string { return "scx-27-" + strings.Repeat("Az7", 8) }
@@ -25,7 +27,7 @@ func TestMaxProtocol(t *testing.T) {
 			t.Fatal("wrong Max protocol")
 		}
 		var data map[string]string
-		if json.NewDecoder(r.Body).Decode(&data) != nil || data["title"] != "测试" || data["desp"] != "内容" || len(data) != 2 {
+		if json.NewDecoder(r.Body).Decode(&data) != nil || data["title"] != "测试" || data["desp"] != "内容" || len(data) != 3 || data["short"] != "内容" {
 			t.Fatal("wrong body")
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil

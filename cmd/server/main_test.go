@@ -213,12 +213,12 @@ func TestLateHeartbeatAndRetry(t *testing.T) {
 		return good(k, title, body)
 	}
 	f.flush()
-	if f.status(a).Pending != 2 || f.status(b).Pending != 0 {
+	if f.status(a).Pending != 1 || f.status(b).Pending != 0 {
 		t.Fatal("queue order")
 	}
 	f.push = good
 	f.advance(10)
-	if len(f.sent) != 6 || !strings.Contains(f.sent[4], "可能已断网") || !strings.Contains(f.sent[5], "已恢复") {
+	if len(f.sent) != 4 || !strings.Contains(f.sent[2], "短暂中断") || !strings.Contains(f.sent[3], "已恢复") {
 		t.Fatal("delivery order")
 	}
 }

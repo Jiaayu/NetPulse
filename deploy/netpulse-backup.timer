@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily NetPulse backup
+
+[Timer]
+OnCalendar=*-*-* 03:10:00 Asia/Shanghai
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

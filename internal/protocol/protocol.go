@@ -29,6 +29,8 @@ type Session struct{ Token string }
 type Pause struct{ Seconds int64 }
 type Incident struct{ Start, End int64 }
 type Report struct {
+	Excluded                                         int64
+	Reminders                                        bool
 	Name, State                                      string
 	Now, Last, PauseUntil, Since, Observed, DownTime int64
 	Today, Month, Pending, Failed                    int
@@ -62,5 +64,12 @@ func Show(r Report, history bool) {
 	if r.Observed > 0 {
 		fmt.Printf("，本月观测期间在线率 %.3f%%", 100*(1-float64(r.DownTime)/float64(r.Observed)))
 	}
-	fmt.Printf("\n通知待发 %d 条，发送失败 %d 条\n", r.Pending, r.Failed)
+	if r.Excluded > 0 {
+		fmt.Printf("，已排除 %s", Duration(r.Excluded))
+	}
+	reminder := "关闭"
+	if r.Reminders {
+		reminder = "开启"
+	}
+	fmt.Printf("\n通知待发 %d 条，失败记录 %d 条，持续提醒%s\n", r.Pending, r.Failed, reminder)
 }

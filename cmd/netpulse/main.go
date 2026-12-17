@@ -141,7 +141,7 @@ func setup(dir, endpoint, name, pushURL string, input io.Reader) error {
 }
 
 func run(dir string, args []string) error {
-	usage := errors.New("用法 netpulse [-state 目录] init 监控地址 [名称] [推送地址] | run | status | history | pause 30m | resume | rekey [推送地址]")
+	usage := errors.New("用法 netpulse [-state 目录] init 监控地址 [名称] [推送地址] | run | status | history | pause 30m | resume | rekey [推送地址] | reminders on|off")
 	if len(args) == 0 {
 		return usage
 	}
@@ -172,6 +172,14 @@ func run(dir string, args []string) error {
 		return errors.New("客户端配置无效")
 	}
 	switch args[0] {
+	case "reminders":
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			return usage
+		}
+		if err = c.call("reminders", map[string]bool{"Enabled": args[1] == "on"}, nil); err != nil {
+			return err
+		}
+		fmt.Println("持续断网提醒", args[1])
 	case "rekey":
 		if len(args) > 2 {
 			return usage
