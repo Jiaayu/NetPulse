@@ -1,0 +1,29 @@
+[Unit]
+Description=NetPulse local network diagnostics
+After=network-online.target netpulse.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=netpulse
+Group=netpulse
+ExecStart=/usr/local/bin/netpulse-plus run
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/netpulse
+ReadOnlyPaths=/var/lib/netpulse/client.json /var/lib/netpulse/binding
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
