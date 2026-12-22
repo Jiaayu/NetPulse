@@ -4,6 +4,8 @@
 
 支持多人共用一个服务端，每个 SendKey 绑定一台主机。用命令行查状态和历史，数据保存在 SQLite。
 
+如需排查断网原因，可在家中主机启用[本地诊断](cmd/netpulse-plus/README.md)，对照主路由、Mesh、DNS、外网和云端心跳的记录。默认只在本地保存，可选恢复后发送诊断摘要。
+
 ## 手机与 SendKey
 
 1. 打开 [Server酱 Max 控制台](https://max.ft07.com/)，用邮箱验证码注册或登录。在「App 下载与登录」安装 **Server酱 Max**（Android / iOS）。
